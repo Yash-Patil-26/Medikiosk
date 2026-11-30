@@ -10,14 +10,12 @@ const PORT = process.env.PORT || 5000;
 async function start() {
   assertJwtSecretConfigured();
   await testConnection();
-  if (process.env.NODE_ENV === 'production') {
-    console.log('Admin seeding disabled in production.');
-  } else {
-    await runSeed();
-  }
+  // Seed admin user in all environments so the app is usable on first deploy
+  await runSeed();
   app.listen(PORT, () => {
     startSessionExpiryCleanup();
-    console.log(`MediKiosk server running on http://localhost:${PORT}`);
+    console.log(`MediKiosk server running on port ${PORT}`);
+    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
     console.log('Healthcare Intake System');
   });
 }
