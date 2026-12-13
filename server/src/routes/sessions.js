@@ -246,16 +246,18 @@ router.patch('/:id', requireKioskSessionToken(req => req.params.id), async (req,
       return res.status(400).json({ error: 'No valid fields' });
     }
 
-    const sets = Object.keys(updates)
-      .map(key => `\`${key}\` = ?`)
-      .join(', ');
+    if (Object.keys(updates).length > 0) {
+      const sets = Object.keys(updates)
+        .map(key => `\`${key}\` = ?`)
+        .join(', ');
 
-    await pool.query(
-      `UPDATE sessions
-       SET ${sets}
-       WHERE id = ? AND status = 'active' AND expires_at > NOW()`,
-      [...Object.values(updates), req.params.id]
-    );
+      await pool.query(
+        `UPDATE sessions
+         SET ${sets}
+         WHERE id = ? AND status = 'active' AND expires_at > NOW()`,
+        [...Object.values(updates), req.params.id]
+      );
+    }
 
     // Same-value updates can yield affectedRows = 0 in MySQL.
     const current = await requireActiveSession(req.params.id);

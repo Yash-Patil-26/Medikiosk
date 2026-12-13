@@ -8,15 +8,15 @@ const router = Router();
 // Dashboard statistics
 router.get('/dashboard-stats', authenticate, requireRole('admin'), async (req, res, next) => {
   try {
-    const [patients] = await pool.query('SELECT COUNT(*) as count FROM patients');
-    const [doctors] = await pool.query("SELECT COUNT(*) as count FROM users WHERE role = 'doctor'");
-    const [sessions] = await pool.query('SELECT COUNT(*) as count FROM sessions');
-    const [activeSessions] = await pool.query("SELECT COUNT(*) as count FROM sessions WHERE status = 'active'");
-    const [encounters] = await pool.query('SELECT COUNT(*) as count FROM encounters');
+    const [patients] = await pool.query('SELECT COUNT(*)::int as count FROM patients');
+    const [doctors] = await pool.query("SELECT COUNT(*)::int as count FROM users WHERE role = 'doctor'");
+    const [sessions] = await pool.query('SELECT COUNT(*)::int as count FROM sessions');
+    const [activeSessions] = await pool.query("SELECT COUNT(*)::int as count FROM sessions WHERE status = 'active'");
+    const [encounters] = await pool.query('SELECT COUNT(*)::int as count FROM encounters');
     const [encountersToday] = await pool.query(
-      "SELECT COUNT(*) as count FROM encounters WHERE DATE(created_at) = CURDATE()"
+      "SELECT COUNT(*)::int as count FROM encounters WHERE DATE(created_at) = CURRENT_DATE"
     );
-    const [redFlags] = await pool.query('SELECT COUNT(*) as count FROM red_flags');
+    const [redFlags] = await pool.query('SELECT COUNT(*)::int as count FROM red_flags');
 
     res.json({
       total_patients: patients[0].count,
@@ -57,8 +57,8 @@ router.get('/system-health', authenticate, requireRole('admin'), async (req, res
       const dbStart = Date.now();
       await pool.query('SELECT 1');
       dbResponseTime = Date.now() - dbStart;
-      const [connInfo] = await pool.query('SELECT 1 as Threads_connected');
-      dbActiveConnections = connInfo[0]?.Value || 0;
+      const [connInfo] = await pool.query('SELECT COUNT(*)::int as active_connections FROM pg_stat_activity WHERE datname = current_database()');
+      dbActiveConnections = connInfo[0]?.active_connections || 1;
     } catch (dbError) {
       dbStatus = 'error';
       console.error('Database health check failed:', dbError);
@@ -133,7 +133,7 @@ router.get('/system-health', authenticate, requireRole('admin'), async (req, res
 // User management
 router.get('/users', authenticate, requireRole('admin'), async (req, res, next) => {
   try {
-    const { role, status } = req.query;
+    const { role } = req.query;
     let query = `
       SELECT u.id, u.role, u.username, u.display_name, u.login_identifier_type, u.login_identifier,
              u.created_at, p.id as patient_id, p.preferred_language
@@ -146,11 +146,6 @@ router.get('/users', authenticate, requireRole('admin'), async (req, res, next) 
     if (role && role !== 'all') {
       query += ' AND u.role = ?';
       params.push(role);
-    }
-
-    if (status && status !== 'all') {
-      query += ' AND u.status = ?';
-      params.push(status);
     }
 
     query += ' ORDER BY u.created_at DESC';
@@ -187,10 +182,11 @@ router.get('/sessions', authenticate, requireRole('admin'), async (req, res, nex
     const { status, red_flag } = req.query;
     let query = `
       SELECT s.id, s.patient_id, s.language, s.status, s.current_node_id, s.created_at,
-             p.name_encrypted as patient_name, s.doctor_id,
-             (SELECT COUNT(*) FROM red_flags WHERE session_id = s.id) as red_flag_count
+             u.display_name as patient_name, s.doctor_id,
+             (SELECT COUNT(*)::int FROM red_flags WHERE session_id = s.id) as red_flag_count
       FROM sessions s
       LEFT JOIN patients p ON p.id = s.patient_id
+      LEFT JOIN users u ON u.id = p.user_id
       WHERE 1=1
     `;
     const params = [];
@@ -216,9 +212,10 @@ router.get('/sessions/:id', authenticate, requireRole('admin'), async (req, res,
   try {
     const { id } = req.params;
     const [rows] = await pool.query(
-      `SELECT s.*, p.name_encrypted as patient_name, p.preferred_language as patient_language
+      `SELECT s.*, u.display_name as patient_name, p.preferred_language as patient_language
        FROM sessions s
        LEFT JOIN patients p ON p.id = s.patient_id
+       LEFT JOIN users u ON u.id = p.user_id
        WHERE s.id = ?`,
       [id]
     );
@@ -260,9 +257,10 @@ router.get('/encounters', authenticate, requireRole('admin'), async (req, res, n
     const { status, date_range } = req.query;
     let query = `
       SELECT e.id, e.patient_id, e.token_no, e.status, e.red_flag_level, e.red_flag_reasons,
-             e.created_at, e.signed_at, p.name_encrypted as patient_name
+             e.created_at, e.signed_at, u.display_name as patient_name
       FROM encounters e
       LEFT JOIN patients p ON p.id = e.patient_id
+      LEFT JOIN users u ON u.id = p.user_id
       WHERE 1=1
     `;
     const params = [];
@@ -304,9 +302,10 @@ router.get('/encounters/:id', authenticate, requireRole('admin'), async (req, re
   try {
     const { id } = req.params;
     const [rows] = await pool.query(
-      `SELECT e.*, p.name_encrypted as patient_name, p.preferred_language as patient_language
+      `SELECT e.*, u.display_name as patient_name, p.preferred_language as patient_language
        FROM encounters e
        LEFT JOIN patients p ON p.id = e.patient_id
+       LEFT JOIN users u ON u.id = p.user_id
        WHERE e.id = ?`,
       [id]
     );
@@ -361,7 +360,8 @@ router.get('/doctors/:id', authenticate, requireRole('admin'), async (req, res, 
 router.get('/analytics', authenticate, requireRole('admin'), async (req, res, next) => {
   try {
     const { date_range } = req.query;
-    let dateCondition = '';
+    let whereDate = '';
+    let andDate = '';
     const params = [];
 
     if (date_range && date_range !== 'all') {
@@ -383,44 +383,45 @@ router.get('/analytics', authenticate, requireRole('admin'), async (req, res, ne
         default:
           startDate = new Date(now.setHours(0, 0, 0, 0));
       }
-      dateCondition = ' WHERE created_at >= ?';
+      whereDate = ' WHERE created_at >= ?';
+      andDate = ' AND created_at >= ?';
       params.push(startDate);
     }
 
     // Basic stats
-    const [[{ total_patients }]] = await pool.query('SELECT COUNT(*) as total_patients FROM patients');
-    const [[{ total_sessions }]] = await pool.query(`SELECT COUNT(*) as total_sessions FROM sessions${dateCondition}`, params);
-    const [[{ total_encounters }]] = await pool.query(`SELECT COUNT(*) as total_encounters FROM encounters${dateCondition}`, params);
-    const [[{ completed_sessions }]] = await pool.query(`SELECT COUNT(*) as completed_sessions FROM sessions WHERE status = 'completed'${dateCondition}`, params);
+    const [[{ total_patients }]] = await pool.query('SELECT COUNT(*)::int as total_patients FROM patients');
+    const [[{ total_sessions }]] = await pool.query(`SELECT COUNT(*)::int as total_sessions FROM sessions${whereDate}`, params);
+    const [[{ total_encounters }]] = await pool.query(`SELECT COUNT(*)::int as total_encounters FROM encounters${whereDate}`, params);
+    const [[{ completed_sessions }]] = await pool.query(`SELECT COUNT(*)::int as completed_sessions FROM sessions WHERE status = 'submitted'${andDate}`, params);
 
     // Language distribution
     const [languageRows] = await pool.query(
-      `SELECT language, COUNT(*) as count FROM sessions${dateCondition} GROUP BY language ORDER BY count DESC`,
+      `SELECT language, COUNT(*)::int as count FROM sessions${whereDate} GROUP BY language ORDER BY count DESC`,
       params
     );
-    const totalSessionsForLang = languageRows.reduce((sum, row) => sum + row.count, 0);
+    const totalSessionsForLang = languageRows.reduce((sum, row) => sum + Number(row.count), 0);
     const language_distribution = languageRows.map(row => ({
       language: row.language || 'en',
-      count: row.count,
-      percentage: totalSessionsForLang > 0 ? Math.round((row.count / totalSessionsForLang) * 100) : 0
+      count: Number(row.count),
+      percentage: totalSessionsForLang > 0 ? Math.round((Number(row.count) / totalSessionsForLang) * 100) : 0
     }));
 
     // Encounter status
     const [statusRows] = await pool.query(
-      `SELECT status, COUNT(*) as count FROM encounters${dateCondition} GROUP BY status ORDER BY count DESC`,
+      `SELECT status, COUNT(*)::int as count FROM encounters${whereDate} GROUP BY status ORDER BY count DESC`,
       params
     );
-    const totalEncountersForStatus = statusRows.reduce((sum, row) => sum + row.count, 0);
+    const totalEncountersForStatus = statusRows.reduce((sum, row) => sum + Number(row.count), 0);
     const encounter_status = statusRows.map(row => ({
       status: row.status,
-      count: row.count,
-      percentage: totalEncountersForStatus > 0 ? Math.round((row.count / totalEncountersForStatus) * 100) : 0
+      count: Number(row.count),
+      percentage: totalEncountersForStatus > 0 ? Math.round((Number(row.count) / totalEncountersForStatus) * 100) : 0
     }));
 
     // Red flags
-    const [[{ high }]] = await pool.query(`SELECT COUNT(*) as high FROM red_flags WHERE level = 'high'${dateCondition}`, params);
-    const [[{ medium }]] = await pool.query(`SELECT COUNT(*) as medium FROM red_flags WHERE level = 'medium'${dateCondition}`, params);
-    const [[{ low }]] = await pool.query(`SELECT COUNT(*) as low FROM red_flags WHERE level = 'low'${dateCondition}`, params);
+    const [[{ high }]] = await pool.query(`SELECT COUNT(*)::int as high FROM red_flags WHERE level = 'critical'${andDate}`, params);
+    const [[{ medium }]] = await pool.query(`SELECT COUNT(*)::int as medium FROM red_flags WHERE level = 'warning'${andDate}`, params);
+    const low = 0;
 
     // Peak hours
     const peak_hours = [

@@ -18,6 +18,10 @@ const poolConfig = process.env.DATABASE_URL
 
 const pool = new Pool(poolConfig);
 
+pool.on('error', err => {
+  console.error('Unexpected PostgreSQL idle client error:', err);
+});
+
 // Convert MySQL syntax to PostgreSQL
 function convertSql(sql) {
   let converted = sql;

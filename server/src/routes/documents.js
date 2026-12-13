@@ -202,7 +202,7 @@ router.post('/:id/verify', requireKioskSessionToken(req => req.body?.session_id)
 
     await connection.query(
       `UPDATE document_extractions
-       SET verified_by_patient = 1
+       SET verified_by_patient = true
        WHERE id = ? AND session_id = ?`,
       [req.params.id, session_id]
     );
